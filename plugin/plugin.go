@@ -868,141 +868,67 @@ func (p *BaseAsyncPlugin) AsyncSearchWithResult(
 
 	recordCacheMiss()
 
-	// 创建通道
-	resultChan := make(chan []model.SearchResult, 1)
-	errorChan := make(chan error, 1)
-
-	// 启动后台处理
+	// 响应超时只结束等待。原任务负责写入最终结果，避免重复请求和覆盖已完成的缓存。
+	type outcome struct {
+		results []model.SearchResult
+		err     error
+	}
+	done := make(chan outcome, 1)
 	go func() {
-		// 尝试获取工作槽
-		if !acquireWorkerSlot() {
-			// 工作池已满，使用快速响应客户端直接处理
-			results, err := searchFunc(p.client, keyword, ext)
-			if err != nil {
-				select {
-				case errorChan <- err:
-				default:
-				}
-				return
-			}
+		client := p.client
+		if acquireWorkerSlot() {
+			defer releaseWorkerSlot()
+			client = p.backgroundClient
+		}
 
-			select {
-			case resultChan <- results:
-			default:
-			}
+		results, err := searchFunc(client, keyword, ext)
+		if err != nil {
+			done <- outcome{err: err}
 			return
 		}
-		defer releaseWorkerSlot()
 
-		// 使用长超时客户端进行搜索
-		results, err := searchFunc(p.backgroundClient, keyword, ext)
-		if err != nil {
-			select {
-			case errorChan <- err:
-			default:
-			}
-		} else {
-			select {
-			case resultChan <- results:
-			default:
+		completed := time.Now()
+		apiResponseCache.Store(pluginSpecificCacheKey, cachedResponse{
+			Results:     results,
+			Timestamp:   completed,
+			Complete:    true,
+			LastAccess:  completed,
+			AccessCount: 1,
+		})
+
+		if mainCacheKey != "" && p.mainCacheUpdater != nil {
+			if err := p.mainCacheUpdater(mainCacheKey, results, p.cacheTTL, true, keyword); err != nil {
+				fmt.Printf("[%s] 主缓存更新失败: %s | 错误: %v\n", p.name, mainCacheKey, err)
 			}
 		}
+		done <- outcome{results: results}
 	}()
 
-	// 等待结果或超时
 	responseTimeout := defaultAsyncResponseTimeout
 	if config.AppConfig != nil {
 		responseTimeout = config.AppConfig.AsyncResponseTimeoutDur
 	}
 
 	select {
-	case results := <-resultChan:
-		// 不直接关闭，让defer处理
-
-		// 缓存结果
-		apiResponseCache.Store(pluginSpecificCacheKey, cachedResponse{
-			Results:     results,
-			Timestamp:   now,
-			Complete:    true, // 🔥 及时完成，标记为完整结果
-			LastAccess:  now,
-			AccessCount: 1,
-		})
-
-		// 🔧 恢复主缓存更新：使用统一的GOB序列化
-		// 传递原始数据，由主程序负责序列化
-		if mainCacheKey != "" && p.mainCacheUpdater != nil {
-			err := p.mainCacheUpdater(mainCacheKey, results, p.cacheTTL, true, p.currentKeyword)
-			if err != nil {
-				fmt.Printf("❌ [%s] 及时完成缓存更新失败: %s | 错误: %v\n", p.name, mainCacheKey, err)
-			}
+	case result := <-done:
+		if result.err != nil {
+			return model.PluginSearchResult{}, result.err
 		}
-
 		return model.PluginSearchResult{
-			Results:   results,
-			IsFinal:   true, // 🔥 及时完成，最终结果
+			Results:   result.results,
+			IsFinal:   true,
 			Timestamp: now,
 			Source:    p.name,
 			Message:   "搜索完成",
 		}, nil
-
-	case err := <-errorChan:
-		// 不直接关闭，让defer处理
-		return model.PluginSearchResult{}, err
-
 	case <-time.After(responseTimeout):
-		// 🔥 超时处理：返回空结果，后台继续处理
-		go p.completeSearchInBackground(keyword, searchFunc, pluginSpecificCacheKey, mainCacheKey, ext)
-
-		// 存储临时缓存（标记为不完整）
-		apiResponseCache.Store(pluginSpecificCacheKey, cachedResponse{
-			Results:     []model.SearchResult{},
-			Timestamp:   now,
-			Complete:    false, // 🔥 标记为不完整
-			LastAccess:  now,
-			AccessCount: 1,
-		})
-
 		return model.PluginSearchResult{
 			Results:   []model.SearchResult{},
-			IsFinal:   false, // 🔥 超时返回，非最终结果
+			IsFinal:   false,
 			Timestamp: now,
 			Source:    p.name,
 			Message:   "处理中，后台继续...",
 		}, nil
-	}
-}
-
-// completeSearchInBackground 后台完成搜索
-func (p *BaseAsyncPlugin) completeSearchInBackground(
-	keyword string,
-	searchFunc func(*http.Client, string, map[string]interface{}) ([]model.SearchResult, error),
-	pluginCacheKey string,
-	mainCacheKey string,
-	ext map[string]interface{},
-) {
-	// 执行完整搜索
-	results, err := searchFunc(p.backgroundClient, keyword, ext)
-	if err != nil {
-		return
-	}
-
-	// 更新插件缓存
-	now := time.Now()
-	apiResponseCache.Store(pluginCacheKey, cachedResponse{
-		Results:     results,
-		Timestamp:   now,
-		Complete:    true, // 🔥 标记为完整结果
-		LastAccess:  now,
-		AccessCount: 1,
-	})
-
-	// 🔧 恢复主缓存更新：使用统一的GOB序列化
-	// 传递原始数据，由主程序负责序列化
-	if mainCacheKey != "" && p.mainCacheUpdater != nil {
-		err := p.mainCacheUpdater(mainCacheKey, results, p.cacheTTL, true, p.currentKeyword)
-		if err != nil {
-			fmt.Printf("❌ [%s] 后台完成缓存更新失败: %s | 错误: %v\n", p.name, mainCacheKey, err)
-		}
 	}
 }
 
