@@ -116,7 +116,14 @@ func Init() {
 func getDefaultChannels() []string {
 	channelsEnv := os.Getenv("CHANNELS")
 	if channelsEnv == "" {
-		return []string{"tgsearchers6", "vip115hot", "bdwpzhpd", "Aliyun_4K_Movies", "kduanju", "dianying4k"}
+		return []string{
+			"tgsearchers6", "vip115hot", "bdwpzhpd", "Aliyun_4K_Movies", "kduanju", "dianying4k",
+			"moviebyg", "Resourcesharing", "quanwangzy", "chxyy2019", "wangpan_HD",
+			"lihaiCloud", "lihaiba", "Shumozy", "hezuclub", "tgsearchers7",
+			"fku0007", "cloudShareForw", "hemuhao", "djya5", "kkbdyx",
+			"coremohan", "BDzyz6", "wpzyhz", "baidu_tv", "yszylm",
+			"hol1861",
+		}
 	}
 	return strings.Split(channelsEnv, ",")
 }
