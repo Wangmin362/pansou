@@ -871,18 +871,9 @@ func (p *BaseAsyncPlugin) AsyncSearchWithResult(
 	// 创建通道
 	resultChan := make(chan []model.SearchResult, 1)
 	errorChan := make(chan error, 1)
-	doneChan := make(chan struct{})
 
 	// 启动后台处理
 	go func() {
-		defer func() {
-			select {
-			case <-doneChan:
-			default:
-				close(doneChan)
-			}
-		}()
-
 		// 尝试获取工作槽
 		if !acquireWorkerSlot() {
 			// 工作池已满，使用快速响应客户端直接处理
@@ -960,7 +951,7 @@ func (p *BaseAsyncPlugin) AsyncSearchWithResult(
 
 	case <-time.After(responseTimeout):
 		// 🔥 超时处理：返回空结果，后台继续处理
-		go p.completeSearchInBackground(keyword, searchFunc, pluginSpecificCacheKey, mainCacheKey, doneChan, ext)
+		go p.completeSearchInBackground(keyword, searchFunc, pluginSpecificCacheKey, mainCacheKey, ext)
 
 		// 存储临时缓存（标记为不完整）
 		apiResponseCache.Store(pluginSpecificCacheKey, cachedResponse{
@@ -987,17 +978,8 @@ func (p *BaseAsyncPlugin) completeSearchInBackground(
 	searchFunc func(*http.Client, string, map[string]interface{}) ([]model.SearchResult, error),
 	pluginCacheKey string,
 	mainCacheKey string,
-	doneChan chan struct{},
 	ext map[string]interface{},
 ) {
-	defer func() {
-		select {
-		case <-doneChan:
-		default:
-			close(doneChan)
-		}
-	}()
-
 	// 执行完整搜索
 	results, err := searchFunc(p.backgroundClient, keyword, ext)
 	if err != nil {
