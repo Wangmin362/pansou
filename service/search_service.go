@@ -1,9 +1,7 @@
 package service
 
 import (
-	"context"
 	"fmt"
-	"io/ioutil"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -439,10 +437,11 @@ func (s *SearchService) Search(keyword string, channels []string, concurrency in
 
 	// 如果需要搜索TG
 	if sourceType == "all" || sourceType == "tg" {
+		deep, _ := ext["tg_deep"].(bool)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			tgResults, tgErr = s.searchTG(keyword, channels, forceRefresh)
+			tgResults, tgErr = s.searchTG(keyword, channels, forceRefresh, deep)
 		}()
 	}
 	// 如果需要搜索插件（且插件功能已启用）
@@ -583,46 +582,6 @@ func getKeywordPriority(title string) int {
 		}
 	}
 	return 0
-}
-
-// 搜索单个频道
-func (s *SearchService) searchChannel(keyword string, channel string) ([]model.SearchResult, error) {
-	// 构建搜索URL
-	url := util.BuildSearchURL(channel, keyword, "")
-
-	// 使用全局HTTP客户端（已配置代理）
-	client := util.GetHTTPClient()
-
-	// 创建一个带超时的上下文
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-
-	// 创建请求
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	// 发送请求
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	// 读取响应体
-	body, err := ioutil.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	// 解析响应
-	results, _, err := util.ParseSearchResults(string(body), channel)
-	if err != nil {
-		return nil, err
-	}
-
-	return results, nil
 }
 
 // 用于从消息内容中提取链接-标题对应关系的函数
@@ -1209,9 +1168,12 @@ func mergeResultsByType(results []model.SearchResult, keyword string, cloudTypes
 }
 
 // searchTG 搜索TG频道
-func (s *SearchService) searchTG(keyword string, channels []string, forceRefresh bool) ([]model.SearchResult, error) {
+func (s *SearchService) searchTG(keyword string, channels []string, forceRefresh, deep bool) ([]model.SearchResult, error) {
 	// 生成缓存键
 	cacheKey := cache.GenerateTGCacheKey(keyword, channels)
+	if deep {
+		cacheKey += "-deep"
+	}
 
 	// 如果未启用强制刷新，尝试从缓存获取结果
 	if !forceRefresh && cacheInitialized && config.AppConfig.CacheEnabled {
@@ -1238,20 +1200,19 @@ func (s *SearchService) searchTG(keyword string, channels []string, forceRefresh
 
 	// 使用工作池并行搜索多个频道
 	tasks := make([]pool.Task, 0, len(channels))
+	batch := telegramSearch{client: util.GetHTTPClient(), deep: deep}
 
 	for _, channel := range channels {
 		ch := channel // 创建副本，避免闭包问题
 		tasks = append(tasks, func() interface{} {
-			results, err := s.searchChannel(keyword, ch)
-			if err != nil {
-				return nil
-			}
-			return results
+			return batch.searchChannel(keyword, ch)
 		})
 	}
 
 	// 执行搜索任务并获取结果
 	taskResults := pool.ExecuteBatchWithTimeout(tasks, len(channels), config.AppConfig.PluginTimeout)
+	fmt.Printf("[Telegram] deep=%t configured=%d attempted=%d pages_ok=%d pages_failed=%d\n",
+		deep, len(channels), batch.attempted.Load(), batch.pagesOK.Load(), batch.pagesFailed.Load())
 
 	// 合并所有频道的结果
 	for _, result := range taskResults {

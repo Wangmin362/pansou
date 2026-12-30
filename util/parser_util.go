@@ -2,6 +2,7 @@ package util
 
 import (
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -144,6 +145,11 @@ func ParseSearchResults(html string, channel string) ([]model.SearchResult, stri
 
 	var results []model.SearchResult
 	var nextPageParam string
+	// 只读取 Telegram 的数字游标，翻页时仍由本地构建同频道的搜索地址。
+	cursor := doc.Find("a.tme_messages_more[data-before]").First().AttrOr("data-before", "")
+	if id, err := strconv.ParseUint(cursor, 10, 64); err == nil && id > 0 {
+		nextPageParam = "before=" + strconv.FormatUint(id, 10)
+	}
 
 	// 查找消息块
 	doc.Find(".tgme_widget_message_wrap").Each(func(i int, s *goquery.Selection) {
@@ -182,7 +188,8 @@ func ParseSearchResults(html string, channel string) ([]model.SearchResult, stri
 		// 获取消息文本的HTML内容
 		messageHTML, _ := messageTextElem.Html()
 
-		// 获取消息的纯文本内容
+		// 保留换行，避免分类标记、标题、提取码被拼到同一行。
+		messageTextElem.Find("br").ReplaceWithHtml("\n")
 		messageText := messageTextElem.Text()
 
 		// 提取标题
@@ -201,8 +208,8 @@ func ParseSearchResults(html string, channel string) ([]model.SearchResult, stri
 		// 1. 从文本内容中提取所有网盘链接和密码
 		extractedLinks := ExtractNetDiskLinks(messageText)
 
-		// 2. 从a标签中提取链接
-		messageTextElem.Find("a").Each(func(i int, a *goquery.Selection) {
+		// 部分频道只在消息下方的按钮中提供分享链接。
+		messageDiv.Find(".tgme_widget_message_text a, a.tgme_widget_message_inline_button").Each(func(i int, a *goquery.Selection) {
 			href, exists := a.Attr("href")
 			if !exists {
 				return
@@ -626,6 +633,13 @@ func extractTitle(htmlContent string, textContent string) string {
 		if err == nil {
 			// 获取解析后的文本
 			firstLine := strings.TrimSpace(doc.Text())
+			if strings.HasSuffix(firstLine, "：") {
+				for _, line := range strings.Split(textContent, "\n")[1:] {
+					if line = strings.TrimSpace(line); line != "" {
+						return line
+					}
+				}
+			}
 
 			// 如果第一行以"名称："开头，则提取冒号后面的内容作为标题
 			if strings.HasPrefix(firstLine, "名称：") {
