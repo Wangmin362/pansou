@@ -52,3 +52,43 @@ func TestAsyncSearchTimeoutKeepsOriginalResult(t *testing.T) {
 		t.Fatalf("expected one cached search, got %+v, %v, calls: %d", cached, err, calls.Load())
 	}
 }
+
+type concurrentPlugin struct{ *BaseAsyncPlugin }
+
+func (p concurrentPlugin) Search(kw string, ext map[string]interface{}) ([]model.SearchResult, error) {
+	out, err := p.AsyncSearchWithResult(kw, func(_ *http.Client, word string, args map[string]interface{}) ([]model.SearchResult, error) {
+		if _, exists := args["_pansou_cache_key"]; exists {
+			return nil, errors.New("internal key exposed")
+		}
+		args["seen"] = word
+		return []model.SearchResult{{UniqueID: word}}, nil
+	}, p.MainCacheKey, ext)
+	return out.Results, err
+}
+
+func TestConcurrentSearchKeys(t *testing.T) {
+	p := concurrentPlugin{NewBaseAsyncPlugin(t.Name(), 1)}
+	p.SetMainCacheUpdater(func(key string, results []model.SearchResult, _ time.Duration, _ bool, word string) error {
+		if len(results) != 1 || key != "key-"+word || results[0].UniqueID != word {
+			t.Errorf("wrong cache update: key=%q word=%q", key, word)
+		}
+		return nil
+	})
+	ext := map[string]interface{}{"refresh": true}
+	done := make(chan bool, 2)
+	for _, word := range []string{"first", "second"} {
+		t.Cleanup(func() { apiResponseCache.Delete(p.Name() + ":" + word) })
+		go func() {
+			results, err := SearchForRequest(p, word, "key-"+word, ext)
+			done <- err == nil && len(results) == 1 && results[0].UniqueID == word
+		}()
+	}
+	for range 2 {
+		if !<-done {
+			t.Error("incorrect concurrent result")
+		}
+	}
+	if len(ext) != 1 || p.MainCacheKey != "" {
+		t.Error("request modified shared state")
+	}
+}

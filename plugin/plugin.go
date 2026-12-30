@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -16,6 +17,19 @@ import (
 // ============================================================
 // 第一部分：接口定义和类型
 // ============================================================
+
+// 私有类型避免把外部 JSON 参数误当作内部缓存键。
+type requestCacheKey string
+
+// SearchForRequest 为每个插件调用保留独立参数，后台任务也使用原请求的缓存键。
+func SearchForRequest(p AsyncSearchPlugin, keyword, cacheKey string, ext map[string]interface{}) ([]model.SearchResult, error) {
+	params := make(map[string]interface{}, len(ext)+1)
+	maps.Copy(params, ext)
+	params["_pansou_cache_key"] = requestCacheKey(cacheKey)
+	return p.AsyncSearch(keyword, func(_ *http.Client, kw string, args map[string]interface{}) ([]model.SearchResult, error) {
+		return p.Search(kw, args)
+	}, cacheKey, params)
+}
 
 // AsyncSearchPlugin 异步搜索插件接口
 type AsyncSearchPlugin interface {
@@ -634,7 +648,7 @@ func (p *BaseAsyncPlugin) AsyncSearch(
 			})
 
 			// 🔧 工作池满时短超时(默认4秒)内完成，这是完整结果
-			p.updateMainCacheWithFinal(mainCacheKey, results, true)
+			p.updateMainCacheWithFinal(mainCacheKey, keyword, results, true)
 
 			return
 		}
@@ -691,7 +705,7 @@ func (p *BaseAsyncPlugin) AsyncSearch(
 				recordAsyncCompletion()
 
 				// 异步插件后台完成时更新主缓存（标记为最终结果）
-				p.updateMainCacheWithFinal(mainCacheKey, results, true)
+				p.updateMainCacheWithFinal(mainCacheKey, keyword, results, true)
 
 				// 异步插件本地缓存系统已移除
 			}
@@ -744,7 +758,7 @@ func (p *BaseAsyncPlugin) AsyncSearch(
 				})
 
 				// 🔧 短超时(默认4秒)内正常完成，这是完整的最终结果
-				p.updateMainCacheWithFinal(mainCacheKey, results, true)
+				p.updateMainCacheWithFinal(mainCacheKey, keyword, results, true)
 
 				// 异步插件本地缓存系统已移除
 			}
@@ -795,7 +809,7 @@ func (p *BaseAsyncPlugin) AsyncSearch(
 		})
 
 		// 🔧 修复：4秒超时时也要更新主缓存，标记为部分结果（空结果）
-		p.updateMainCacheWithFinal(mainCacheKey, []model.SearchResult{}, false)
+		p.updateMainCacheWithFinal(mainCacheKey, keyword, []model.SearchResult{}, false)
 
 		// fmt.Printf("[%s] 响应超时，后台继续处理: %s\n", p.name, pluginSpecificCacheKey)
 		return []model.SearchResult{}, nil
@@ -812,6 +826,12 @@ func (p *BaseAsyncPlugin) AsyncSearchWithResult(
 	// 确保ext不为nil
 	if ext == nil {
 		ext = make(map[string]interface{})
+	}
+
+	if key, ok := ext["_pansou_cache_key"].(requestCacheKey); ok {
+		mainCacheKey = string(key)
+		ext = maps.Clone(ext)
+		delete(ext, "_pansou_cache_key")
 	}
 
 	now := time.Now()
@@ -990,7 +1010,7 @@ func (p *BaseAsyncPlugin) refreshCacheInBackground(
 	})
 
 	// 🔥 异步插件后台刷新完成时更新主缓存（标记为最终结果）
-	p.updateMainCacheWithFinal(originalCacheKey, mergedResults, true)
+	p.updateMainCacheWithFinal(originalCacheKey, keyword, mergedResults, true)
 
 	// 记录刷新时间
 	refreshTime := time.Since(refreshStart)
@@ -1006,11 +1026,11 @@ func (p *BaseAsyncPlugin) refreshCacheInBackground(
 
 // updateMainCache 更新主缓存系统（兼容性方法，默认IsFinal=true）
 func (p *BaseAsyncPlugin) updateMainCache(cacheKey string, results []model.SearchResult) {
-	p.updateMainCacheWithFinal(cacheKey, results, true)
+	p.updateMainCacheWithFinal(cacheKey, p.currentKeyword, results, true)
 }
 
 // updateMainCacheWithFinal 更新主缓存系统，支持IsFinal参数
-func (p *BaseAsyncPlugin) updateMainCacheWithFinal(cacheKey string, results []model.SearchResult, isFinal bool) {
+func (p *BaseAsyncPlugin) updateMainCacheWithFinal(cacheKey, keyword string, results []model.SearchResult, isFinal bool) {
 	// 如果主缓存更新函数为空或缓存键为空，直接返回
 	if p.mainCacheUpdater == nil || cacheKey == "" {
 		return
@@ -1040,7 +1060,7 @@ func (p *BaseAsyncPlugin) updateMainCacheWithFinal(cacheKey string, results []mo
 	// 🔧 恢复异步插件缓存更新，使用修复后的统一序列化
 	// 传递原始数据，由主程序负责GOB序列化
 	if p.mainCacheUpdater != nil {
-		err := p.mainCacheUpdater(cacheKey, results, p.cacheTTL, isFinal, p.currentKeyword)
+		err := p.mainCacheUpdater(cacheKey, results, p.cacheTTL, isFinal, keyword)
 		if err != nil {
 			fmt.Printf("❌ [%s] 主缓存更新失败: %s | 错误: %v\n", p.name, cacheKey, err)
 		}

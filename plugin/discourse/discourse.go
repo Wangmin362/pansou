@@ -10,6 +10,7 @@ import (
 	"pansou/util/json"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	cloudscraper "github.com/Advik-B/cloudscraper/lib"
@@ -48,7 +49,15 @@ const (
 // DiscourseAsyncPlugin 是 Discourse 论坛的异步搜索插件实现
 type DiscourseAsyncPlugin struct {
 	*plugin.BaseAsyncPlugin
-	scraper *cloudscraper.Scraper
+	scraper   *cloudscraper.Scraper
+	scraperMu sync.Mutex
+}
+
+// 同一客户端会在请求时更新内部状态，搜索页和详情页必须共用一把锁。
+func (p *DiscourseAsyncPlugin) get(address string) (*http.Response, error) {
+	p.scraperMu.Lock()
+	defer p.scraperMu.Unlock()
+	return p.scraper.Get(address)
 }
 
 // SearchResponse 搜索API响应结构
@@ -211,7 +220,7 @@ func (p *DiscourseAsyncPlugin) searchImpl(client *http.Client, keyword string, e
 		searchURL := fmt.Sprintf(searchURLTemplate, encodedKeyword, currentPage)
 		
 		// 发送搜索请求
-		resp, err := p.scraper.Get(searchURL)
+		resp, err := p.get(searchURL)
 		if err != nil {
 			// 如果已经获取到一些结果，返回已有结果而不是报错
 			if len(allResults) > 0 {
@@ -472,7 +481,7 @@ func (p *DiscourseAsyncPlugin) GetTopicDetail(topicID int) ([]model.Link, error)
 	detailURL := fmt.Sprintf(detailURLTemplate, topicID)
 
 	// 发送详情请求
-	resp, err := p.scraper.Get(detailURL)
+	resp, err := p.get(detailURL)
 	if err != nil {
 		return nil, fmt.Errorf("detail request failed: %w", err)
 	}

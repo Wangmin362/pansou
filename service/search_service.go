@@ -2,7 +2,6 @@ package service
 
 import (
 	"fmt"
-	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
@@ -1332,17 +1331,8 @@ func (s *SearchService) searchPlugins(keyword string, plugins []string, forceRef
 	// 使用工作池执行并行搜索
 	tasks := make([]pool.Task, 0, len(availablePlugins))
 	for _, p := range availablePlugins {
-		plugin := p // 创建副本，避免闭包问题
 		tasks = append(tasks, func() interface{} {
-			// 设置主缓存键和当前关键词
-			plugin.SetMainCacheKey(cacheKey)
-			plugin.SetCurrentKeyword(keyword)
-
-			// 调用异步插件的AsyncSearch方法
-			results, err := plugin.AsyncSearch(keyword, func(client *http.Client, kw string, extParams map[string]interface{}) ([]model.SearchResult, error) {
-				// 使用插件的Search方法作为搜索函数
-				return plugin.Search(kw, extParams)
-			}, cacheKey, ext)
+			results, err := plugin.SearchForRequest(p, keyword, cacheKey, ext)
 
 			if err != nil {
 				return nil
