@@ -122,7 +122,10 @@ func getDefaultChannels() []string {
 			"lihaiCloud", "lihaiba", "Shumozy", "hezuclub", "tgsearchers7",
 			"fku0007", "cloudShareForw", "hemuhao", "djya5", "kkbdyx",
 			"coremohan", "BDzyz6", "wpzyhz", "baidu_tv", "yszylm",
-			"hol1861",
+			"hol1861", "WPpindao", "Panzi88com", "JDbigdiscount", "kuyupan",
+			"phzvip", "rbzhwpzy", "seedhub_pro", "wpan8", "yy80986098",
+			"quark_ziyuan", "bdwpzy", "bdwpzyfx", "Baidu_Movies", "duopan_ys",
+			"Quark_4k", "RabbitStorm", "iby668", "clouddriveresources", "sohoTVshare",
 		}
 	}
 	return strings.Split(channelsEnv, ",")
