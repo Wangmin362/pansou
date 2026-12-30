@@ -29,7 +29,6 @@ const (
 	yunsoDefaultMode     = "90002"
 	yunsoDefaultScope    = "0"
 	yunsoDefaultPageSize = 20
-	yunsoDefaultMaxPages = 3
 	yunsoDefaultTimeout  = 30 * time.Second
 )
 
@@ -94,22 +93,24 @@ func (p *YunsoAsyncPlugin) SearchWithResult(keyword string, ext map[string]inter
 
 // doSearch 实际搜索实现
 func (p *YunsoAsyncPlugin) doSearch(client *http.Client, keyword string, ext map[string]interface{}) ([]model.SearchResult, error) {
-	resultChan := make(chan []YunsoItem, yunsoDefaultMaxPages)
-	errChan := make(chan error, yunsoDefaultMaxPages)
+	// 公开搜索只返回首屏。综合结果中百度分享较少，另取百度分类并去重。
+	scopes := []string{"", "1"}
+	resultChan := make(chan []YunsoItem, len(scopes))
+	errChan := make(chan error, len(scopes))
 
 	var wg sync.WaitGroup
-	for page := 1; page <= yunsoDefaultMaxPages; page++ {
+	for _, scope := range scopes {
 		wg.Add(1)
-		go func(pageNum int) {
+		go func() {
 			defer wg.Done()
 
-			items, err := p.searchPage(client, keyword, pageNum)
+			items, err := p.searchPage(client, keyword, scope)
 			if err != nil {
-				errChan <- fmt.Errorf("page %d search failed: %w", pageNum, err)
+				errChan <- fmt.Errorf("search scope %q: %w", scope, err)
 				return
 			}
 			resultChan <- items
-		}(page)
+		}()
 	}
 
 	go func() {
@@ -137,7 +138,7 @@ func (p *YunsoAsyncPlugin) doSearch(client *http.Client, keyword string, ext map
 	return plugin.FilterResultsByKeyword(results, keyword), nil
 }
 
-func (p *YunsoAsyncPlugin) searchPage(client *http.Client, keyword string, page int) ([]YunsoItem, error) {
+func (p *YunsoAsyncPlugin) searchPage(client *http.Client, keyword, scope string) ([]YunsoItem, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), yunsoDefaultTimeout)
 	defer cancel()
 
@@ -145,15 +146,15 @@ func (p *YunsoAsyncPlugin) searchPage(client *http.Client, keyword string, page 
 	params.Set("requestID", "")
 	params.Set("mode", yunsoDefaultMode)
 	params.Set("scope_content", yunsoDefaultScope)
-	params.Set("stype", "")
+	params.Set("stype", scope)
 	params.Set("wd", keyword)
 	params.Set("uk", "")
-	params.Set("page", strconv.Itoa(page))
+	params.Set("page", "1")
 	params.Set("limit", strconv.Itoa(yunsoDefaultPageSize))
 	params.Set("screen_filetype", "")
 
 	searchURL := yunsoSearchAPI + "?" + params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, searchURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, searchURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create request failed: %w", err)
 	}
@@ -211,12 +212,14 @@ func (p *YunsoAsyncPlugin) parseItems(fragment string) ([]YunsoItem, error) {
 			return
 		}
 
-		encryptedURL, _ := anchor.Attr("url")
-		decryptedURL := ""
-		if encryptedURL != "" {
-			if decoded, err := decryptYunsoURL(encryptedURL); err == nil {
-				decryptedURL = decoded
-			}
+		rawURL := strings.TrimSpace(anchor.AttrOr("url", ""))
+		shareURL := rawURL
+		if !strings.HasPrefix(rawURL, "https://") && !strings.HasPrefix(rawURL, "http://") {
+			shareURL, _ = decryptYunsoURL(rawURL)
+		}
+		u, err := url.Parse(shareURL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil {
+			return
 		}
 
 		fileSummary := cleanYunsoText(card.Find(".layui-card-body span").First().Text())
@@ -226,8 +229,8 @@ func (p *YunsoAsyncPlugin) parseItems(fragment string) ([]YunsoItem, error) {
 
 		item := YunsoItem{
 			Title:        title,
-			EncryptedURL: strings.TrimSpace(encryptedURL),
-			URL:          strings.TrimSpace(decryptedURL),
+			EncryptedURL: rawURL,
+			URL:          shareURL,
 			Preview:      cleanYunsoText(card.Find("p.result.container.p").First().Text()),
 			FileSummary:  fileSummary,
 			Datetime:     parseYunsoDatetime(card.Find(".layui-card-header").Text()),

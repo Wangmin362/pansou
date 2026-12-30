@@ -126,6 +126,8 @@ func getDefaultChannels() []string {
 			"phzvip", "rbzhwpzy", "seedhub_pro", "wpan8", "yy80986098",
 			"quark_ziyuan", "bdwpzy", "bdwpzyfx", "Baidu_Movies", "duopan_ys",
 			"Quark_4k", "RabbitStorm", "iby668", "clouddriveresources", "sohoTVshare",
+			"dupan", "yunpanbaidu", "ainidedabao002", "ziyuanwp", "zjshac4",
+			"more_great_movies", "vip4kMovies", "wlbxs", "pangeysfx", "zzpzsl", "wt2738",
 		}
 	}
 	return strings.Split(channelsEnv, ",")
