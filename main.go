@@ -201,6 +201,22 @@ func startServer() {
 		IdleTimeout:  config.AppConfig.HTTPIdleTimeout,
 	}
 
+	var ui *http.Server
+	if uiPort := os.Getenv("BAIDU_UI_PORT"); uiPort != "" {
+		ui = &http.Server{
+			Addr:         net.JoinHostPort("127.0.0.1", uiPort),
+			Handler:      api.BaiduUI(router),
+			ReadTimeout:  srv.ReadTimeout,
+			WriteTimeout: srv.WriteTimeout,
+			IdleTimeout:  srv.IdleTimeout,
+		}
+		go func() {
+			if err := ui.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Fatalf("百度网盘搜索页启动失败: %v", err)
+			}
+		}()
+	}
+
 	// 创建通道来接收操作系统信号
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
@@ -256,6 +272,11 @@ func startServer() {
 	defer cancel()
 
 	// 优雅关闭服务器
+	if ui != nil {
+		if err := ui.Shutdown(ctx); err != nil {
+			log.Printf("百度网盘搜索页关闭异常: %v", err)
+		}
+	}
 	if err := srv.Shutdown(ctx); err != nil {
 		log.Fatalf("服务器关闭异常: %v", err)
 	}

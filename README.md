@@ -101,8 +101,24 @@ cd pansou
 | **PORT** | 服务端口 | `8888` | 修改服务监听端口 |
 | **PROXY** | SOCKS5代理 | 无 | 如：`PROXY=socks5://127.0.0.1:1080` |
 | **HTTPS_PROXY/HTTP_PROXY** | HTTPS/HTTP代理 | 无 | 如：`HTTPS_PROXY=http://127.0.0.1:1080`,`HTTP_PROXY=http://127.0.0.1:1080` |
-| **CHANNELS** | 默认搜索的TG频道 | `tgsearchers3` | 多个频道用逗号分隔 |
+| **CHANNELS** | 默认搜索的TG频道 | 见 `config/config.go` | 多个频道用逗号分隔 |
 | **ENABLED_PLUGINS** | 指定启用插件，多个插件用逗号分隔 | 无 | 必须显式指定 |
+| **BIND_HOST** | API 监听地址 | 全部网卡 | 本机使用时推荐 `127.0.0.1` |
+| **BAIDU_UI_PORT** | 本机百度网盘搜索页端口 | 关闭 | 只监听 `127.0.0.1`，与 API 端口分开 |
+
+#### 本机百度网盘搜索页
+
+在项目根目录运行以下命令。它读取 Compose 中的频道和插件清单，使用本地源码启动服务。访问 Telegram 需要代理时，先配置上表中的代理变量。
+
+```bash
+export CHANNELS="$(sed -n 's/^ *- CHANNELS=//p' docker-compose.yml)"
+export ENABLED_PLUGINS="$(sed -n 's/^ *- ENABLED_PLUGINS=//p' docker-compose.yml)"
+BIND_HOST=127.0.0.1 BAIDU_UI_PORT=8890 go run .
+```
+
+打开 [本机搜索页](http://127.0.0.1:8890/)。页面只显示百度网盘分享，搜索历史保存在当前浏览器。搜索会把关键词提交给配置的公开频道和插件，手动补搜仅在点击时打开外站。粘贴帖子提取链接在浏览器内完成。启用 API 认证时，搜索请求仍需有效的认证头。
+
+普通搜索读取每个 Telegram 频道的第一页。深度搜索按数字游标继续翻页，每个频道最多 3 页、总计最多 8 秒，保留已成功读取的结果。API 使用 `ext={"tg_deep":true}` 开启，GET 请求需对参数编码。日志中的 `attempted` 是尝试查询的频道数，`pages_ok` 和 `pages_failed` 按页面计数。查询成功不保证有匹配结果或分享仍然有效。
 
 #### 认证配置（可选）
 

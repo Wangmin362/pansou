@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PanSou · 百度网盘</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f5f7fc;color:#152a4c;font:15px/1.6 system-ui,sans-serif}
+main{max-width:860px;margin:5vh auto;padding:20px}
+header,.row,article,form,nav,.recent{display:flex;align-items:center;gap:10px}
+header{justify-content:space-between;margin-bottom:24px}
+strong{color:#2056ce;font-size:19px}
+h1{font-size:clamp(24px,4vw,32px);letter-spacing:.02em;margin:0 0 18px}
+.panel,article{background:white;border:1px solid #dde5f2;border-radius:18px;padding:24px;box-shadow:0 4px 14px #152a4c04}
+button,input,textarea{font:inherit;border-radius:10px;padding:11px 16px;border:1px solid #ced9eb;color:inherit;background:white}
+button{cursor:pointer;font-weight:550;white-space:nowrap;color:#1b50b9}
+button:hover{background:#edf4ff}
+button.primary{background:#1955d8;border-color:#1955d8;color:white}
+button.primary:hover{background:#1048c2}
+:focus-visible{outline:3px solid #87b4ff;outline-offset:2px}
+input,textarea{flex:1;min-width:0}
+textarea{display:block;resize:vertical;width:100%;margin:12px 0}
+small,.muted,p{color:#536881;font-size:14px}
+.recent,nav,.row{flex-wrap:wrap}
+.recent:not(:empty),details{margin-top:16px}
+.recent button{font-weight:400;border:0;background:#f0f5ff;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.recent button:hover{background:#deeaff}
+.recent button,article button,details button{font-size:14px;padding:6px 12px}
+summary{cursor:pointer;color:#425c7e;width:fit-content}
+nav{margin:14px 0 0;gap:8px 18px;font-size:14px}
+a{color:#154db9;text-decoration:none}
+a:hover{text-decoration:underline}
+article{padding:17px 22px;border-radius:12px;margin:10px 0;justify-content:space-between}
+article div{min-width:0;overflow-wrap:anywhere}
+article a{font-size:17px;font-weight:550;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+article small{display:block;margin-top:5px}
+#status{margin:22px 2px 8px}
+[hidden]{display:none}
+@media(max-width:600px){
+  main{margin:0 auto;padding:16px}
+  header{margin:5px 0 16px}
+  .panel,article{padding:16px}
+  form{flex-wrap:wrap}
+  input{flex-basis:100%}
+  form button{flex:1}
+  article{align-items:start;flex-direction:column}
+}
+</style>
+</head>
+<body>
+<main>
+  <header><strong>PanSou</strong><small>百度网盘 · 公开分享</small></header>
+  <section class="panel">
+    <h1>搜索百度网盘</h1>
+    <form>
+      <input id="q" type="search" aria-label="关键词" placeholder="输入片名、书名或资料名称" autocomplete="off" required>
+      <button class="primary" type="submit">搜索</button>
+      <button id="deep" type="submit" title="同时查全部插件，Telegram 每个频道最多查 3 页">深度搜索</button>
+    </form>
+    <div class="recent" aria-label="最近搜索"></div>
+    <details>
+      <summary>从帖子中提取链接</summary>
+      <textarea id="paste" rows="4" aria-label="帖子内容" placeholder="粘贴包含百度网盘链接和提取码的文字，仅在此页解析"></textarea>
+      <button id="extract">提取百度链接</button>
+    </details>
+    <nav hidden aria-label="手动补充搜索"></nav>
+  </section>
+  <p id="status" role="status">普通搜索会同时查询 Telegram 和网站。深度搜索会继续翻页，每个频道最多 3 页。</p>
+  <section id="results" aria-label="百度网盘结果"></section>
+</main>
+<script>
+'use strict'
+const $ = selector => document.querySelector(selector)
+const input = $('#q'), recent = $('.recent'), list = $('#results'), statusLine = $('#status')
+const key = 'pansou.baidu'
+let words = [], pending
+try {
+  const saved = JSON.parse(localStorage.getItem(key))
+  if (Array.isArray(saved)) words = saved.filter(word => typeof word === 'string' && word)
+} catch {}
+
+function element(tag, label) {
+  const el = document.createElement(tag)
+  el.textContent = label
+  return el
+}
+
+function historyButtons(expanded = false) {
+  recent.replaceChildren()
+  if (words.length) recent.append(element('small', '最近'))
+  for (const word of expanded ? words : words.slice(0, 8)) {
+    const button = element('button', word)
+    button.onclick = () => { input.value = word; $('form').requestSubmit() }
+    recent.append(button)
+  }
+  if (words.length > 8) {
+    const toggle = element('button', expanded ? '收起' : '全部记录')
+    toggle.onclick = () => historyButtons(!expanded)
+    recent.append(toggle)
+  }
+}
+
+function manualSearch(word) {
+  const nav = $('nav')
+  nav.replaceChildren(element('small', '手动补搜'))
+  const match = '"' + word + '" "pan.baidu.com/s/"'
+  const targets = [
+    ['公开链接', 'https://www.google.com/search?q=', match],
+    ['Telegram 帖子', 'https://www.google.com/search?q=', 'site:t.me/s/ ' + match],
+    ['贴吧', 'https://tieba.baidu.com/f/search/res?ie=utf-8&qw=', word + ' 百度网盘'],
+    ['LINUX DO', 'https://linux.do/search?q=', word + ' 百度网盘'],
+    ['更多论坛', 'https://www.google.com/search?q=', '(site:52pojie.cn OR site:v2ex.com OR site:tieba.baidu.com) ' + match],
+    ['百度', 'https://www.baidu.com/s?wd=', match],
+    ['必应', 'https://www.bing.com/search?q=', match],
+    ['好搜酷', 'https://haosouku.com/cloud?area=cloud&platform=baidu&q=', word],
+    ['小云搜索', 'https://www.yunso.net/index/user/s?stype=1&wd=', word]
+  ]
+  for (const [label, base, query] of targets) {
+    const link = element('a', label)
+    link.href = base + encodeURIComponent(query)
+    link.target = '_blank'
+    link.rel = 'noopener noreferrer'
+    nav.append(link)
+  }
+  nav.hidden = false
+}
+
+function share(item) {
+  let url
+  try { url = new URL(item.url) } catch { return }
+  if (!['http:', 'https:'].includes(url.protocol) || !['pan.baidu.com', 'yun.baidu.com'].includes(url.host) || url.username || url.password) return
+  if (!/^\/s\/[a-zA-Z0-9_-]+\/?$/.test(url.pathname) && !(url.pathname === '/share/init' && url.searchParams.get('surl'))) return
+  url.protocol = 'https:'
+  url.hostname = 'pan.baidu.com'
+  const password = [url.searchParams.get('pwd'), item.password].find(p => typeof p === 'string' && /^[a-z0-9]{4}$/i.test(p))
+  if (password) url.searchParams.set('pwd', password)
+  return {url, password, item}
+}
+
+function render(items) {
+  const shares = new Map()
+  for (const item of items) {
+    const result = share(item)
+    if (!result) continue
+    const id = result.url.pathname.replace(/\/$/, '') + (result.url.searchParams.get('surl') || '')
+    if (!shares.has(id) || (!shares.get(id).password && result.password)) shares.set(id, result)
+  }
+  list.replaceChildren()
+  for (const {url, password, item} of shares.values()) {
+    const row = document.createElement('article')
+    const info = document.createElement('div')
+    const link = element('a', item.note || url.href)
+    link.href = url.href
+    link.target = '_blank'
+    link.rel = 'noopener noreferrer'
+    const source = (item.source || '').replace(/^tg:/, 'Telegram @').replace(/^plugin:/, '网站 · ')
+    const date = /^(19|20)\d\d-/.test(item.datetime) ? item.datetime.slice(0, 10) : ''
+    const meta = [source, date, password && '提取码 ' + password].filter(Boolean).join('　')
+    info.append(link, element('small', meta))
+    const copy = element('button', '复制链接')
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(url.href)
+        copy.textContent = '已复制'
+      } catch { copy.textContent = '请右键复制标题链接' }
+    }
+    row.append(info, copy)
+    list.append(row)
+  }
+  return shares.size
+}
+
+$('#extract').onclick = () => {
+  pending?.abort()
+  $('nav').hidden = true
+  const text = $('#paste').value
+  const hits = [...text.matchAll(/https?:\/\/(?:pan|yun)\.baidu\.com\/(?:s\/[\w-]+|share\/init\?surl=[\w-]+)(?:[?&]pwd=[a-z0-9]{4})?/gi)]
+  const count = render(hits.map((hit, i) => {
+    const start = hit.index + hit[0].length
+    const after = text.slice(start, Math.min(start + 70, hits[i+1]?.index ?? text.length))
+    const password = after.match(/(?:提取码|访问码|密码|pwd)\s*[:：=]?\s*([a-z0-9]{4})(?![a-z0-9])/i)?.[1]
+    return {url: hit[0], password, source: '粘贴的帖子'}
+  }))
+  statusLine.textContent = '从帖子中提取了 ' + count + ' 条百度网盘链接'
+}
+
+$('form').onsubmit = async event => {
+  event.preventDefault()
+  const word = input.value.trim()
+  if (!word) return
+  const deep = event.submitter === $('#deep')
+  pending?.abort()
+  const controller = pending = new AbortController()
+  words = [word, ...words.filter(w => w !== word)]
+  try { localStorage.setItem(key, JSON.stringify(words)) } catch {}
+  historyButtons()
+  manualSearch(word)
+  list.replaceChildren()
+  statusLine.textContent = deep ? '正在搜索网站并翻查 Telegram 历史帖子…' : '正在查询频道和网站…'
+  const params = new URLSearchParams({kw: word})
+  if (deep) params.set('deep', '1')
+  try {
+    const response = await fetch('/search?' + params, {signal: controller.signal})
+    if (!response.ok) throw Error('服务返回 HTTP ' + response.status)
+    const data = await response.json()
+    if (controller.signal.aborted) return
+    if (data.code !== 0) throw Error(data.message || '搜索接口异常')
+    const count = render(data.data?.merged_by_type?.baidu || [])
+    statusLine.textContent = count ? '找到 ' + count + ' 条百度网盘链接，分享有效性以打开后的页面为准。' :
+      (deep ? '未找到百度链接，可用上方入口手动补搜。' : '未找到百度链接，可试试深度搜索或缩短关键词。')
+  } catch (error) {
+    if (!controller.signal.aborted) statusLine.textContent = '查询未完成，' + error.message + '。请稍后重试或手动补搜。'
+  }
+}
+historyButtons()
+</script>
+</body>
+</html>
